@@ -444,24 +444,27 @@ def resumen_cartera():
 
 #Dibuja la gráfica con matplotlib y la devuelve como imagen PNG
 def dibujar(datos):
-    plt.figure(figsize=(10,6))
+    fig, ax = plt.subplots(figsize=(10,6))
     if datos["tipo_grafica"]=="barras":
-        plt.bar(datos["x"],datos["y"])
-        plt.xticks(rotation=45)
+        ax.bar(datos["x"],datos["y"])
+        plt.setp(ax.get_xticklabels(), rotation=45, ha="right")
     else:
-        plt.scatter(datos["x"],datos["y"])
-    plt.title(datos["titulo"])
-    plt.xlabel(datos["etiqueta_x"])
-    plt.ylabel(datos["etiqueta_y"])
-    plt.tight_layout()
+        ax.scatter(datos["x"],datos["y"])
+    ax.set_title(datos["titulo"])
+    ax.set_xlabel(datos["etiqueta_x"])
+    ax.set_ylabel(datos["etiqueta_y"])
+    fig.tight_layout()
     Imagen=BytesIO()
-    plt.savefig(Imagen, format="png")
-    plt.close()
+    fig.savefig(Imagen, format="png")
+    plt.close(fig)
     Imagen.seek(0)
-    return StreamingResponse(Imagen, media_type="image/png")
+    return StreamingResponse(Imagen, media_type="image/png", headers={"Content-Disposition":"inline; filename=grafica.png"})
+
+#Para que /docs sepa que estos endpoints devuelven una imagen
+IMAGEN={200:{"content":{"image/png":{}}}}
 
 
-@app.get("/grafica_prima_seguro")
+@app.get("/grafica_prima_seguro", response_class=StreamingResponse, responses=IMAGEN)
 def grafica_prima_seguro():
     Resultado=data_base.groupby("tipo_seguro")["prima_anual"].mean().round(2)
     return dibujar({"titulo":"Prima promedio por tipo de seguro",
@@ -471,7 +474,7 @@ def grafica_prima_seguro():
             "x":Resultado.index.tolist(),
             "y":Resultado.values.tolist()})
 
-@app.get("/grafica_siniestros_estado")
+@app.get("/grafica_siniestros_estado", response_class=StreamingResponse, responses=IMAGEN)
 def grafica_siniestros_estado():
     Resultado=data_base.groupby("estado")["siniestros"].sum()
     return dibujar({"titulo":"Número de siniestros por estado",
@@ -481,7 +484,7 @@ def grafica_siniestros_estado():
             "x":Resultado.index.tolist(),
             "y":Resultado.values.tolist()})
 
-@app.get("/grafica_edad_prima")
+@app.get("/grafica_edad_prima", response_class=StreamingResponse, responses=IMAGEN)
 def grafica_edad_prima():
     return dibujar({"titulo":"Edad contra prima anual",
             "tipo_grafica":"dispersion",
