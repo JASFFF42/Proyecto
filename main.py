@@ -494,6 +494,29 @@ def grafica_edad_prima():
             "y":data_base["prima_anual"].tolist()})
 
 
+#Columnas numéricas con las que se pueden hacer histogramas
+columnas_cuantitativas=["edad","prima_anual","suma_asegurada","siniestros","ingreso_anual"]
+
+#Histograma de una columna cuantitativa de las pólizas
+@app.get("/graficas/histograma", response_class=StreamingResponse, responses=IMAGEN)
+def grafica_histograma(bins:int, columna_x:str):
+    if columna_x in columnas_cuantitativas:
+        fig, ax = plt.subplots()
+        ax.hist(data_base[columna_x].dropna(), bins)
+        ax.set_title("Distribución de "+columna_x)
+        ax.set_xlabel(columna_x)
+        ax.set_ylabel("Frecuencia")
+
+        imagen = BytesIO()
+        fig.savefig(imagen, format="png", bbox_inches="tight")
+        plt.close(fig)
+        imagen.seek(0)
+
+        return StreamingResponse(imagen, media_type="image/png")
+    else:
+        raise HTTPException(status_code=403, detail="No se pueden las cualitativas")
+
+
 #Trae a valor presente la suma asegurada de una póliza: VP = suma_asegurada/(1+tasa)^anios
 @app.get("/valor_presente_suma")
 def valor_presente_suma(n:int, tasa:float, anios:float):
