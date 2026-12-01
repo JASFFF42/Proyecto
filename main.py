@@ -5,7 +5,7 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.responses import StreamingResponse
-from io import BytesIO, StringIO
+from io import BytesIO
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -51,7 +51,7 @@ def get_csv():
     if response.status_code != 200:
         raise HTTPException(
             status_code=500,
-            detail="No fue posible obtener el CSV desde GitHub"
+            detail=f"No fue posible obtener el CSV desde GitHub: {response.status_code} {response.text}"
         )
 
     data = response.json()
@@ -88,7 +88,7 @@ def save_csv(content, sha):
     if response.status_code not in (200, 201):
         raise HTTPException(
             status_code=500,
-            detail="No fue posible actualizar el CSV en GitHub"
+            detail=f"No fue posible actualizar el CSV en GitHub: {response.status_code} {response.text}"
         )
 
     return response.json()
@@ -121,9 +121,20 @@ def build_csv(headers, rows):
     return "\n".join(lines) + "\n"
 
 
+#Convierte las filas del CSV (todo texto) en la tabla de pandas con sus tipos
+def armar_data_base(headers, rows):
+    tabla=pd.DataFrame(rows, columns=headers)
+    for c in ["id","cliente_id","edad","siniestros"]:
+        tabla[c]=tabla[c].astype(int)
+    for c in ["prima_anual","suma_asegurada","ingreso_anual"]:
+        tabla[c]=tabla[c].astype(float)
+    return tabla
+
+
 #Carga inicial de las pólizas desde el CSV de GitHub
 contenido_inicial, sha_inicial = get_csv()
-data_base=pd.read_csv(StringIO(contenido_inicial))
+headers_inicial, rows_inicial = parse_csv(contenido_inicial)
+data_base=armar_data_base(headers_inicial, rows_inicial)
 
 usuarios={}
 
@@ -216,7 +227,6 @@ def hallar_cliente(n:int):
 
 #Clase poliza
 class Poliza(BaseModel):
-    cliente_id: Optional[int]=None
     edad: int
     sexo: str
     estado: str
@@ -232,12 +242,8 @@ def poliza(datos:Poliza=Depends()):
     global data_base
     content, sha = get_csv()
     headers, rows = parse_csv(content)
-    data_base=pd.read_csv(StringIO(content))
-    cliente_id=datos.cliente_id
-    if cliente_id is None:
-        cliente_id=siguiente_cliente_id()
-    elif cliente_id not in clientes and cliente_id not in data_base["cliente_id"].values:
-        raise HTTPException(status_code=404, detail="Cliente no encontrado, déjalo vacío para crear uno nuevo o créalo en /crear_cliente")
+    data_base=armar_data_base(headers, rows)
+    cliente_id=siguiente_cliente_id()
     nuevo_id=max([int(row["id"]) for row in rows], default=0)+1
     datos_Poliza={"id":nuevo_id,
                   "cliente_id":cliente_id,
@@ -252,7 +258,7 @@ def poliza(datos:Poliza=Depends()):
     rows.append(datos_Poliza)
     new_content=build_csv(headers, rows)
     save_csv(new_content, sha)
-    data_base=pd.read_csv(StringIO(new_content))
+    data_base=armar_data_base(headers, rows)
     return datos_Poliza
 
 #altera un objeto poliza
@@ -264,8 +270,6 @@ def reemplazar_poliza(n:int, datos:Poliza=Depends()):
     encontrado=False
     for row in rows:
         if int(row["id"])==n:
-            if datos.cliente_id is not None:
-                row["cliente_id"]=datos.cliente_id
             row["edad"]=datos.edad
             row["sexo"]=datos.sexo
             row["estado"]=datos.estado
@@ -280,7 +284,7 @@ def reemplazar_poliza(n:int, datos:Poliza=Depends()):
         raise HTTPException(status_code=404, detail="Póliza no encontrada")
     new_content=build_csv(headers, rows)
     save_csv(new_content, sha)
-    data_base=pd.read_csv(StringIO(new_content))
+    data_base=armar_data_base(headers, rows)
     Fila=data_base[data_base["id"]==n].to_dict()
     return Fila
 
@@ -314,7 +318,7 @@ def modificar_poliza(n:int, datos:PolizaParcial=Depends()):
         raise HTTPException(status_code=400, detail="No se envió ningún campo para modificar")
     new_content=build_csv(headers, rows)
     save_csv(new_content, sha)
-    data_base=pd.read_csv(StringIO(new_content))
+    data_base=armar_data_base(headers, rows)
     Fila=data_base[data_base["id"]==n].to_dict()
     return Fila
 
@@ -329,7 +333,7 @@ def eliminar_poliza(n:int):
         raise HTTPException(status_code=404, detail="Póliza no encontrada")
     new_content=build_csv(headers, nuevos_rows)
     save_csv(new_content, sha)
-    data_base=pd.read_csv(StringIO(new_content))
+    data_base=armar_data_base(headers, nuevos_rows)
     return {"mensaje":"Póliza "+str(n)+" eliminada"}
 
 
@@ -419,7 +423,7 @@ def analizar_riesgo(tipo_seguro:Optional[str]=None, estado:Optional[str]=None, s
                "suma_asegurada_promedio":round(float(Grupo["suma_asegurada"].mean()),2)}
     return Resultado
 
-#nos da un resumen de las polizas en cartera 
+
 @app.get("/resumen")
 def resumen_cartera():
     Numero=len(data_base)
@@ -438,43 +442,63 @@ def resumen_cartera():
     return Resultado
 
 
+#Dibuja la gráfica con matplotlib y la devuelve como imagen PNG
+def dibujar(datos):
+    plt.figure(figsize=(10,6))
+    if datos["tipo_grafica"]=="barras":
+        plt.bar(datos["x"],datos["y"])
+        plt.xticks(rotation=45)
+    else:
+        plt.scatter(datos["x"],datos["y"])
+    plt.title(datos["titulo"])
+    plt.xlabel(datos["etiqueta_x"])
+    plt.ylabel(datos["etiqueta_y"])
+    plt.tight_layout()
+    Imagen=BytesIO()
+    plt.savefig(Imagen, format="png")
+    plt.close()
+    Imagen.seek(0)
+    return StreamingResponse(Imagen, media_type="image/png")
+
+
 @app.get("/grafica_prima_seguro")
 def grafica_prima_seguro():
     Resultado=data_base.groupby("tipo_seguro")["prima_anual"].mean().round(2)
-    return {"titulo":"Prima promedio por tipo de seguro",
+    return dibujar({"titulo":"Prima promedio por tipo de seguro",
             "tipo_grafica":"barras",
             "etiqueta_x":"Tipo de seguro",
             "etiqueta_y":"Prima promedio",
             "x":Resultado.index.tolist(),
-            "y":Resultado.values.tolist()}
+            "y":Resultado.values.tolist()})
 
 @app.get("/grafica_siniestros_estado")
 def grafica_siniestros_estado():
     Resultado=data_base.groupby("estado")["siniestros"].sum()
-    return {"titulo":"Número de siniestros por estado",
+    return dibujar({"titulo":"Número de siniestros por estado",
             "tipo_grafica":"barras",
             "etiqueta_x":"Estado",
             "etiqueta_y":"Siniestros",
             "x":Resultado.index.tolist(),
-            "y":Resultado.values.tolist()}
+            "y":Resultado.values.tolist()})
 
 @app.get("/grafica_edad_prima")
 def grafica_edad_prima():
-    return {"titulo":"Edad contra prima anual",
+    return dibujar({"titulo":"Edad contra prima anual",
             "tipo_grafica":"dispersion",
             "etiqueta_x":"Edad",
             "etiqueta_y":"Prima anual",
             "x":data_base["edad"].tolist(),
-            "y":data_base["prima_anual"].tolist()}
+            "y":data_base["prima_anual"].tolist()})
 
-#Traemos a valor presente una suma asegurada
-@app.get("/valor_presente_suma_Asegurada")
-def valor_presente_suma(n:int, tasa:float, años:float):
+
+#Trae a valor presente la suma asegurada de una póliza: VP = suma_asegurada/(1+tasa)^anios
+@app.get("/valor_presente_suma")
+def valor_presente_suma(n:int, tasa:float, anios:float):
     if n not in data_base["id"].values:
         raise HTTPException(status_code=404, detail="Póliza no encontrada")
     if tasa<=-1:
         raise HTTPException(status_code=400, detail="La tasa debe ser mayor a -1 (por ejemplo 0.05 para 5%)")
-    if años<0:
+    if anios<0:
         raise HTTPException(status_code=400, detail="Los años no pueden ser negativos")
     Suma=float(data_base[data_base["id"]==n].iloc[0]["suma_asegurada"])
     Factor=1/(1+tasa)**anios
