@@ -419,7 +419,7 @@ def analizar_riesgo(tipo_seguro:Optional[str]=None, estado:Optional[str]=None, s
                "suma_asegurada_promedio":round(float(Grupo["suma_asegurada"].mean()),2)}
     return Resultado
 
-
+#nos da un resumen de las polizas en cartera 
 @app.get("/resumen")
 def resumen_cartera():
     Numero=len(data_base)
@@ -466,3 +466,21 @@ def grafica_edad_prima():
             "etiqueta_y":"Prima anual",
             "x":data_base["edad"].tolist(),
             "y":data_base["prima_anual"].tolist()}
+
+#Traemos a valor presente una suma asegurada
+@app.get("/valor_presente_suma_Asegurada")
+def valor_presente_suma(n:int, tasa:float, años:float):
+    if n not in data_base["id"].values:
+        raise HTTPException(status_code=404, detail="Póliza no encontrada")
+    if tasa<=-1:
+        raise HTTPException(status_code=400, detail="La tasa debe ser mayor a -1 (por ejemplo 0.05 para 5%)")
+    if años<0:
+        raise HTTPException(status_code=400, detail="Los años no pueden ser negativos")
+    Suma=float(data_base[data_base["id"]==n].iloc[0]["suma_asegurada"])
+    Factor=1/(1+tasa)**anios
+    return {"id":n,
+            "suma_asegurada":Suma,
+            "tasa":tasa,
+            "anios":anios,
+            "factor_descuento":round(Factor,6),
+            "valor_presente":round(Suma*Factor,2)}
